@@ -14,6 +14,8 @@ def request(path, method="GET", data=None):
 with request("/") as response:
     html = response.read().decode()
     assert "<title>Familiens ønskeliste</title>" in html
+with request("/eksempel-navn") as response:
+    assert response.read().decode() == html
 with request("/manifest.webmanifest") as response:
     assert json.load(response)["start_url"] == "/"
 with request("/sw.js") as response:

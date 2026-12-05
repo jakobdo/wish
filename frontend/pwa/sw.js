@@ -15,7 +15,8 @@ self.addEventListener('fetch', event => {
   const url = new URL(event.request.url)
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return
 
-  if (event.request.mode === 'navigate' && url.pathname === '/') {
+  const personPage = /^\/(?!(?:api|assets|icons)\/?$)[^/.]+\/?$/.test(url.pathname)
+  if (event.request.mode === 'navigate' && (url.pathname === '/' || personPage)) {
     event.respondWith(fetch(event.request).catch(async () => {
       const cache = await caches.open(shell)
       return cache.match('/index.html')

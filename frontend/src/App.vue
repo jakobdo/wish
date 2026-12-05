@@ -1,10 +1,11 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { VRangeSlider } from 'vuetify/components/VRangeSlider'
+import { personFromUrl, personPaths } from './person-paths.js'
 
 const people = ref([])
 const wishes = ref([])
-const personId = ref(new URLSearchParams(location.search).get('person') || '')
+const personId = ref(null)
 const priceBounds = ref(null)
 const admin = ref(false)
 const loaded = ref(false)
@@ -21,7 +22,8 @@ const draggedId = ref(null)
 const dropTarget = ref(null)
 const formatter = new Intl.NumberFormat('da-DK', { maximumFractionDigits: 2 })
 
-const selected = computed(() => people.value.find(person => String(person.id) === personId.value))
+const paths = computed(() => personPaths(people.value))
+const selected = computed(() => people.value.find(person => person.id === personId.value))
 const priceCeiling = computed(() => {
   const highest = wishes.value.reduce((max, wish) =>
     Math.max(max, Number(wish.price_max ?? wish.price_min)), 0)
@@ -69,7 +71,8 @@ async function refresh() {
   if (priceBounds.value) {
     priceRange.value = priceBounds.value.map(value => Math.min(value, priceCeiling.value))
   }
-  if (personId.value && !selected.value) choose('')
+  if (loaded.value) choose(selected.value?.id ?? null, { replace: true })
+  else syncLocation()
 }
 
 async function load() {
@@ -93,16 +96,27 @@ async function readSession() {
   }
 }
 
-onMounted(() => Promise.all([load(), readSession()]))
+onMounted(() => {
+  window.addEventListener('popstate', syncLocation)
+  return Promise.all([load(), readSession()])
+})
+onUnmounted(() => window.removeEventListener('popstate', syncLocation))
 
-function choose(id) {
+function syncLocation() {
+  const id = personFromUrl(new URL(location.href), paths.value)
+  choose(id, { replace: true })
+}
+
+function choose(id, { replace = false } = {}) {
   clearDrag()
   orderError.value = ''
-  personId.value = String(id)
+  personId.value = id
   const url = new URL(location.href)
-  if (id) url.searchParams.set('person', id)
-  else url.searchParams.delete('person')
-  history.replaceState(null, '', url)
+  url.pathname = paths.value.get(id) ?? '/'
+  url.searchParams.delete('person')
+  if (url.href === location.href) return
+  if (replace) history.replaceState(null, '', url)
+  else history.pushState(null, '', url)
 }
 
 function openEditor(mode, item) {
@@ -262,7 +276,7 @@ function price(wish) {
         <div>
           <span class="label">Vis ønsker for</span>
           <div class="people" role="group" aria-label="Person">
-            <button :aria-pressed="!selected" @click="choose('')">Alle</button>
+            <button :aria-pressed="!selected" @click="choose(null)">Alle</button>
             <button v-for="person in people" :key="person.id"
               :aria-pressed="person.id === selected?.id" @click="choose(person.id)">
               {{ person.name }}
