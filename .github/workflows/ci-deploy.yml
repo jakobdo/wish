@@ -1,0 +1,120 @@
+name: Ønskelisten CI og udgivelse
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: wish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WISH_IMAGE: wish:ci
+      DJANGO_SECRET_KEY: ci-only-django-key
+      POSTGRES_PASSWORD: ci-only-postgres-password
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Byg frontend og produktionsimage
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$WISH_IMAGE" .
+      - name: Test det byggede image med PostgreSQL
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 120
+          docker compose exec -T web python manage.py migrate --check
+          docker compose exec -T web python manage.py makemigrations --check --dry-run
+          docker compose exec -T web python /app/deploy/smoke.py
+      - name: Stop teststack
+        if: always()
+        run: |
+          docker compose logs --tail 60
+          docker compose down --volumes
+      - name: Gem det testede image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: docker save "$WISH_IMAGE" | gzip > "$RUNNER_TEMP/wish-image.tar.gz"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: wish-image
+          path: ${{ runner.temp }}/wish-image.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: wish-image
+          path: ${{ runner.temp }}
+      - name: Udgiv det testede image til GHCR
+        id: push
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load < "$RUNNER_TEMP/wish-image.tar.gz"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          docker tag wish:ci "$image"
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image" | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: publish
+    if: vars.WISH_DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Udrul produktionsimaget
+        env:
+          DEPLOY_KEY: ${{ secrets.WISH_DEPLOY_KEY }}
+          DEPLOY_HOST: ${{ vars.WISH_DEPLOY_HOST }}
+          KNOWN_HOSTS: ${{ vars.WISH_DEPLOY_KNOWN_HOSTS }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "Springer udgivelsen over, fordi main har en nyere version."
+            exit 0
+          fi
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          printf '%s\n' "$DIGEST" "$GITHUB_ACTOR" "$GHCR_TOKEN" | ssh -T \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts" -i "$ssh_dir/key" "wish-deploy@$DEPLOY_HOST"

@@ -1,0 +1,4 @@
+Django>=5.2,<5.3
+djangorestframework>=3.16,<4
+psycopg2-binary>=2.9,<3
+gunicorn

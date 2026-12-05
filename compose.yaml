@@ -1,0 +1,42 @@
+name: wish
+services:
+  web:
+    image: ${WISH_IMAGE:-wish-web:latest}
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:${WISH_PORT:-4175}:8000"
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Angiv DJANGO_SECRET_KEY}
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      DJANGO_TRUST_HTTPS_PROXY: "1"
+      DJANGO_SECURE_COOKIES: ${DJANGO_SECURE_COOKIES:-0}
+      POSTGRES_DB: wish
+      POSTGRES_USER: wish
+      POSTGRES_HOST: db
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Angiv POSTGRES_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/people/', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  db:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: wish
+      POSTGRES_USER: wish
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Angiv POSTGRES_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Atqc "SELECT 1"']
+      interval: 5s
+      timeout: 4s
+      retries: 12
+volumes:
+  postgres:
