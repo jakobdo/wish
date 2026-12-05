@@ -66,3 +66,12 @@ class WishOwnershipTests(TestCase):
         self.user.save(update_fields=["is_staff"])
         self.client.force_login(self.user)
         self.assertEqual(self.patch_wish(self.other_wish, title="Ny titel").status_code, 200)
+
+    def test_bulk_import_requires_admin(self):
+        self.sign_in()
+        payload = {
+            "person": self.other.pk, "preview": False, "wishes": [{"title": "Cykel"}],
+        }
+        response = self.client.post("/api/wishes/import/", payload, content_type="application/json")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Wish.objects.count(), 2)

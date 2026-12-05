@@ -124,6 +124,12 @@ class WishOrderSerializer(serializers.Serializer):
     wish_ids = serializers.ListField(child=serializers.IntegerField(min_value=1))
 
 
+class WishImportSerializer(serializers.Serializer):
+    person = serializers.PrimaryKeyRelatedField(queryset=Person.objects.all())
+    preview = serializers.BooleanField()
+    wishes = serializers.ListField(child=serializers.DictField(), min_length=1, max_length=100)
+
+
 class PersonViewSet(viewsets.ModelViewSet):
     queryset = Person.objects.annotate(wish_count=Count("wishes")).order_by("id")
     serializer_class = PersonSerializer
@@ -172,6 +178,34 @@ class WishViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         self._check_destination(serializer)
         super().perform_update(serializer)
+
+    @action(
+        detail=False, methods=["post"], url_path="import",
+        permission_classes=[PublicReadAdminWrite],
+    )
+    @transaction.atomic
+    def import_wishes(self, request):
+        batch = WishImportSerializer(data=request.data)
+        batch.is_valid(raise_exception=True)
+        person = batch.validated_data["person"]
+        rows = []
+        errors = []
+        for index, item in enumerate(batch.validated_data["wishes"], start=1):
+            row = self.get_serializer(data={**item, "person": person.pk})
+            if row.is_valid():
+                rows.append(row)
+            else:
+                errors.extend(
+                    f"Ønske {index} ({field}): {messages}"
+                    for field, messages in row.errors.items()
+                )
+        if errors:
+            return Response({"wishes": errors}, status=400)
+        if batch.validated_data["preview"]:
+            return Response([row.data for row in rows])
+        for row in rows:
+            row.save()
+        return Response([row.data for row in rows], status=201)
 
     def get_queryset(self):
         queryset = super().get_queryset()
