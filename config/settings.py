@@ -1,4 +1,7 @@
+import json
 import os
+
+from django.core.exceptions import ImproperlyConfigured
 
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 DEBUG = os.getenv("DJANGO_DEBUG") == "1"
@@ -54,3 +57,17 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.SessionAuthentication"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
 }
+
+WISH_OIDC_ISSUER = os.getenv("WISH_OIDC_ISSUER", "").rstrip("/")
+WISH_OIDC_CLIENT_ID = os.getenv("WISH_OIDC_CLIENT_ID", "")
+WISH_OIDC_CLIENT_SECRET = os.getenv("WISH_OIDC_CLIENT_SECRET", "")
+WISH_OIDC_CALLBACK = os.getenv("WISH_OIDC_CALLBACK", "")
+WISH_OIDC_ENABLED = all(
+    (WISH_OIDC_ISSUER, WISH_OIDC_CLIENT_ID, WISH_OIDC_CLIENT_SECRET, WISH_OIDC_CALLBACK)
+)
+WISH_OIDC_OWNERS = json.loads(os.getenv("WISH_OIDC_OWNERS") or "{}")
+if not isinstance(WISH_OIDC_OWNERS, dict) or any(
+    not subject or type(person_id) is not int or person_id < 1
+    for subject, person_id in WISH_OIDC_OWNERS.items()
+):
+    raise ImproperlyConfigured("WISH_OIDC_OWNERS skal knytte OIDC-subjekter til person-ID'er.")

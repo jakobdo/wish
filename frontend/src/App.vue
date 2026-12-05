@@ -8,6 +8,9 @@ const wishes = ref([])
 const personId = ref(null)
 const priceBounds = ref(null)
 const admin = ref(false)
+const owner = ref(null)
+const passkeyEnabled = ref(false)
+const canEdit = id => admin.value || (owner.value !== null && owner.value === id)
 const loaded = ref(false)
 const loadingError = ref('')
 const sessionError = ref('')
@@ -43,7 +46,7 @@ const visible = computed(() => wishes.value.filter(wish =>
     Number(wish.price_max ?? wish.price_min) >= priceRange.value[0]
   ))
 ))
-const canReorder = computed(() => admin.value && selected.value && !priceBounds.value && visible.value.length > 1)
+const canReorder = computed(() => selected.value && canEdit(selected.value.id) && !priceBounds.value && visible.value.length > 1)
 const names = computed(() => new Map(people.value.map(person => [person.id, person.name])))
 
 async function api(path, method = 'GET', body) {
@@ -85,14 +88,28 @@ async function load() {
   }
 }
 
+function applySession(session) {
+  admin.value = session.admin
+  owner.value = session.personId
+  passkeyEnabled.value = session.passkeyEnabled
+  csrf.value = session.csrfToken
+}
+
 async function readSession() {
   sessionError.value = ''
   try {
     const session = await api('session/')
-    admin.value = session.admin
-    csrf.value = session.csrfToken
+    applySession(session)
+    const url = new URL(location.href)
+    const result = url.searchParams.get('login')
+    if (result === 'failed') sessionError.value = 'Login kunne ikke gennemføres. Prøv igen.'
+    if (result === 'unlinked') sessionError.value = 'Din familiekonto er endnu ikke knyttet til en ønskeliste.'
+    if (result) {
+      url.searchParams.delete('login')
+      history.replaceState(null, '', url)
+    }
   } catch {
-    sessionError.value = 'Adminadgangen kunne ikke hentes.'
+    sessionError.value = 'Loginstatus kunne ikke hentes.'
   }
 }
 
@@ -124,7 +141,7 @@ function openEditor(mode, item) {
   editor.value = mode
   if (mode === 'wish') {
     draft.value = item ? { ...item, links: item.links.map(link => ({ ...link })) } : {
-      person: selected.value?.id ?? people.value[0]?.id,
+      person: admin.value ? (selected.value?.id ?? people.value[0]?.id) : owner.value,
       title: '', notes: '', price_min: null, price_max: null, links: [],
     }
   } else {
@@ -136,8 +153,7 @@ function openEditor(mode, item) {
 async function signOut() {
   await run(async () => {
     const session = await api('session/', 'DELETE')
-    admin.value = session.admin
-    csrf.value = session.csrfToken
+    applySession(session)
   }, sessionError)
 }
 
@@ -159,8 +175,7 @@ async function save(event) {
     const credentials = new FormData(event.currentTarget)
     await run(async () => {
       const session = await api('session/', 'POST', credentials)
-      admin.value = session.admin
-      csrf.value = session.csrfToken
+      applySession(session)
       modal.value.close()
     })
     return
@@ -261,8 +276,11 @@ function price(wish) {
   <div class="page">
     <header class="topbar">
       <a href="/" class="brand">Ønskelisten</a>
-      <button class="quiet" v-if="admin" :disabled="busy" @click="signOut">Log ud</button>
-      <button class="quiet" v-else @click="csrf ? openEditor('login') : readSession()">Admin</button>
+      <button class="quiet" v-if="admin || owner !== null" :disabled="busy" @click="signOut">Log ud</button>
+      <template v-else>
+        <a v-if="passkeyEnabled" href="/api/login/">Log ind med passkey</a>
+        <button class="quiet" @click="csrf ? openEditor('login') : readSession()">Admin</button>
+      </template>
     </header>
     <p v-if="sessionError" class="error" role="alert">{{ sessionError }}</p>
 
@@ -301,16 +319,16 @@ function price(wish) {
             <h2 id="wish-heading">{{ selected ? selected.name + ' · ønsker' : 'Alle ønsker' }}</h2>
             <span class="count" v-if="loaded">{{ visible.length }} {{ visible.length === 1 ? 'ønske' : 'ønsker' }}</span>
           </div>
-          <div class="actions" v-if="admin">
-            <button class="quiet" @click="openEditor('people')">Familiemedlemmer</button>
-            <button class="primary" :disabled="!people.length" @click="openEditor('wish')">Tilføj ønske</button>
+          <div class="actions" v-if="admin || owner !== null">
+            <button v-if="admin" class="quiet" @click="openEditor('people')">Familiemedlemmer</button>
+            <button v-if="admin || !selected || canEdit(selected.id)" class="primary" :disabled="!people.length" @click="openEditor('wish')">Tilføj ønske</button>
           </div>
         </div>
         <p v-if="loaded && !loadingError && visible.length" class="order-note">
           Ønskerne vises i prioriteret rækkefølge for hver person, med det mest ønskede øverst.
         </p>
-        <p v-if="orderError && admin" class="order-note error" role="alert">{{ orderError }}</p>
-        <p v-if="admin && loaded && !loadingError && wishes.length" class="order-note">
+        <p v-if="orderError && selected && canEdit(selected.id)" class="order-note error" role="alert">{{ orderError }}</p>
+        <p v-if="(admin || (selected && canEdit(selected.id))) && loaded && !loadingError && wishes.length" class="order-note">
           {{ !selected ? 'Vælg en person for at ændre rækkefølgen.'
             : priceBounds ? 'Vis alle priser for at ændre rækkefølgen.'
             : canReorder ? 'Træk ønskerne op eller ned for at ændre rækkefølgen.' : '' }}
@@ -352,10 +370,10 @@ function price(wish) {
                   <h3>{{ wish.title }}</h3>
                   <div v-if="!selected" class="metadata">{{ names.get(wish.person) }}</div>
                   <p v-if="wish.notes" class="notes">{{ wish.notes }}</p>
-                  <div v-if="wish.links.length || admin" class="wish-links">
+                  <div v-if="wish.links.length || canEdit(wish.person)" class="wish-links">
                     <a v-for="(link, index) in wish.links" :key="index" :href="link.url"
                       target="_blank" rel="noopener noreferrer">{{ link.label }}</a>
-                    <button v-if="admin" class="quiet edit" @click="openEditor('wish', wish)"
+                    <button v-if="canEdit(wish.person)" class="quiet edit" @click="openEditor('wish', wish)"
                       :aria-label="'Rediger ' + wish.title">Rediger</button>
                   </div>
                 </td>
@@ -399,7 +417,7 @@ function price(wish) {
       <template v-else-if="editor === 'wish'">
         <label>Ønske<input v-model.trim="draft.title" maxlength="200" required></label>
         <div class="fields">
-          <label>Person<select v-model="draft.person" required>
+          <label v-if="admin">Person<select v-model="draft.person" required>
             <option v-for="person in people" :key="person.id" :value="person.id">{{ person.name }}</option>
           </select></label>
           <label>Pris fra (kr.)<input v-model="draft.price_min" type="number" min="0" max="9999999.99" step="0.01"></label>
