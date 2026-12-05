@@ -2,3 +2,6 @@ Django>=5.2,<5.3
 djangorestframework>=3.16,<4
 psycopg2-binary>=2.9,<3
 gunicorn
+Authlib>=1.9.11,<2
+joserfc>=1.6.8,<2
+requests>=2.32,<3

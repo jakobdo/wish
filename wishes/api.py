@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.core.validators import URLValidator
 from django.db import transaction
@@ -10,9 +11,11 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 from rest_framework import permissions, serializers, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from .models import Person, Wish, WishLink
+from .oidc import owner_id
 
 
 def is_admin(user):
@@ -32,12 +35,32 @@ def session(request):
         login(request, user)
     elif request.method == "DELETE":
         logout(request)
-    return JsonResponse({"admin": is_admin(request.user), "csrfToken": get_token(request)})
+    return JsonResponse({
+        "admin": is_admin(request.user),
+        "personId": owner_id(request),
+        "passkeyEnabled": settings.WISH_OIDC_ENABLED,
+        "csrfToken": get_token(request),
+    })
 
 
 class PublicReadAdminWrite(permissions.BasePermission):
     def has_permission(self, request, view):
         return request.method in permissions.SAFE_METHODS or is_admin(request.user)
+
+
+class PublicReadOwnerWrite(permissions.BasePermission):
+    def has_permission(self, request, view):
+        return (
+            request.method in permissions.SAFE_METHODS
+            or is_admin(request.user)
+            or owner_id(request) is not None
+        )
+
+    def has_object_permission(self, request, view, obj):
+        if request.method in permissions.SAFE_METHODS or is_admin(request.user):
+            return True
+        person_id = obj.pk if isinstance(obj, Person) else obj.person_id
+        return owner_id(request) == person_id
 
 
 class PersonSerializer(serializers.ModelSerializer):
@@ -106,7 +129,10 @@ class PersonViewSet(viewsets.ModelViewSet):
     serializer_class = PersonSerializer
     permission_classes = [PublicReadAdminWrite]
 
-    @action(detail=True, methods=["put"], url_path="wish-order")
+    @action(
+        detail=True, methods=["put"], url_path="wish-order",
+        permission_classes=[PublicReadOwnerWrite],
+    )
     @transaction.atomic
     def wish_order(self, request, pk=None):
         person = self.get_object()
@@ -131,7 +157,21 @@ class WishViewSet(viewsets.ModelViewSet):
         "person_id", F("position").asc(nulls_last=True), "added_to_list_at", "id"
     )
     serializer_class = WishSerializer
-    permission_classes = [PublicReadAdminWrite]
+    permission_classes = [PublicReadOwnerWrite]
+
+    def _check_destination(self, serializer):
+        person = serializer.validated_data.get("person")
+        if person is not None and not is_admin(self.request.user):
+            if person.pk != owner_id(self.request):
+                raise PermissionDenied("Du kan kun redigere din egen ønskeliste.")
+
+    def perform_create(self, serializer):
+        self._check_destination(serializer)
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self._check_destination(serializer)
+        super().perform_update(serializer)
 
     def get_queryset(self):
         queryset = super().get_queryset()
