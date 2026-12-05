@@ -17,7 +17,7 @@ trap 'rm -rf -- "$DOCKER_CONFIG"; if [[ -n "$temporary_backup" ]]; then rm -f --
 
 printf '%s\n' "$token" | docker login ghcr.io --username "$actor" --password-stdin
 unset token
-image="ghcr.io/jakobdo/wish@$digest"
+image="ghcr.io/jakobdo/wish-web@$digest"
 docker pull "$image"
 
 # These commands share the existing project and named database volume.

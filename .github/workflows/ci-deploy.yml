@@ -79,7 +79,7 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           docker load < "$RUNNER_TEMP/wish-image.tar.gz"
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-web:$GITHUB_SHA"
           docker tag wish:ci "$image"
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$image" | tee "$RUNNER_TEMP/push.log"
